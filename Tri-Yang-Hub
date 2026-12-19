@@ -4,6 +4,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
@@ -58,7 +59,7 @@ local MaxDistance = 140
 local FOVRadius = 300
 local MaxFrontAngle = 0.50
 local NormalFOV = 70
-local AimFOV = 105
+-- (el FOV al apuntar se cambia desde el menú: Settings.AimFOV_Enabled y Settings.AimFOV_Value)
 
 -- Calibración del aim de carro (tomada del DVDR HUB V5, en studs): la cámara del vehículo queda corrida
 -- a la derecha y arriba, así que se apunta un poco a la izquierda/abajo de la cabeza del rival.
@@ -78,6 +79,8 @@ local Settings = {
     NameCover_AimHeight = 19,
     NameCover_IdleSize = 102,  -- tamaño (%) del cuadro cuando NO apuntas
     NameCover_IdleHeight = 21,
+    AimFOV_Enabled = true,     -- al apuntar (click derecho) la cámara se aleja (gran angular). Viene prendido
+    AimFOV_Value = 105,        -- hasta cuántos grados se aleja (70 = sin alejar). Valor de siempre: 105
 }
 
 local IsAimingActive = false -- true mientras mantienes el click derecho (lo usa el Name Cover para cambiar de perfil)
@@ -85,6 +88,70 @@ local NAME_COVER_SPEED = 2.5 -- qué tan rápido cambia de color el cuadro (sube
 
 -- Tabla de Whitelist (Amigos que no se atacan). Guarda el nombre en minúsculas para no fallar por mayúsculas
 local Whitelist = {}
+
+-- CONFIGURACIÓN GUARDADA: se guarda a mano desde la pestaña CONFIG y se carga sola cada vez que inicias el script
+local CONFIG_FILE = "TriYang_Config.json"
+local DefaultSettings = {}
+for k, v in pairs(Settings) do
+    DefaultSettings[k] = v -- copia de los valores de fábrica (para el botón de resetear)
+end
+
+local function ResetToDefaultSettings()
+    for k, v in pairs(DefaultSettings) do
+        Settings[k] = v
+    end
+end
+
+local function SaveConfig()
+    if not writefile then return false end -- el ejecutor no permite guardar archivos
+    local data = {}
+    for k in pairs(DefaultSettings) do
+        data[k] = Settings[k]
+    end
+    local names = {}
+    for _, shown in pairs(Whitelist) do
+        table.insert(names, shown)
+    end
+    table.sort(names)
+    data.__whitelist = names
+    local ok = pcall(function()
+        writefile(CONFIG_FILE, HttpService:JSONEncode(data))
+    end)
+    return ok
+end
+
+local function LoadConfig()
+    if not (readfile and isfile) then return end
+    local okExists, exists = pcall(function() return isfile(CONFIG_FILE) end)
+    if not (okExists and exists) then return end
+    local okRead, content = pcall(function() return readfile(CONFIG_FILE) end)
+    if not (okRead and content) then return end
+    local okDecode, data = pcall(function() return HttpService:JSONDecode(content) end)
+    if not (okDecode and type(data) == "table") then return end
+
+    -- solo se aceptan ajustes que existen y son del mismo tipo (así un archivo viejo o dañado no rompe nada)
+    for k, v in pairs(data) do
+        if DefaultSettings[k] ~= nil and type(v) == type(DefaultSettings[k]) then
+            Settings[k] = v
+        end
+    end
+    if Settings.AimMode ~= "Full" and Settings.AimMode ~= "Disimulado" then Settings.AimMode = DefaultSettings.AimMode end
+    if Settings.ImageSide ~= "Left" and Settings.ImageSide ~= "Right" then Settings.ImageSide = DefaultSettings.ImageSide end
+    Settings.AimFOV_Value = math.clamp(Settings.AimFOV_Value, 70, 120)
+    Settings.NameCover_AimSize = math.clamp(Settings.NameCover_AimSize, 40, 250)
+    Settings.NameCover_IdleSize = math.clamp(Settings.NameCover_IdleSize, 40, 250)
+    Settings.NameCover_AimHeight = math.clamp(Settings.NameCover_AimHeight, 0, 100)
+    Settings.NameCover_IdleHeight = math.clamp(Settings.NameCover_IdleHeight, 0, 100)
+
+    if type(data.__whitelist) == "table" then
+        for _, shown in ipairs(data.__whitelist) do
+            if type(shown) == "string" and shown ~= "" then
+                Whitelist[shown:lower()] = shown
+            end
+        end
+    end
+end
+LoadConfig()
 
 local function IsWhitelisted(player)
     return Whitelist[player.Name:lower()] ~= nil or Whitelist[player.DisplayName:lower()] ~= nil
@@ -120,8 +187,10 @@ WelcomeCorner.Parent = WelcomeFrame
 
 local WelcomeGradient = Instance.new("UIGradient")
 WelcomeGradient.Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, Color3.fromRGB(138, 43, 226)),
-    ColorSequenceKeypoint.new(1, Color3.fromRGB(30, 144, 255))
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 40, 60)),     -- rojo
+    ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 140, 30)), -- naranja
+    ColorSequenceKeypoint.new(0.7, Color3.fromRGB(255, 215, 60)),  -- amarillo
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 90, 150))     -- rosa
 })
 WelcomeGradient.Rotation = 45
 WelcomeGradient.Parent = WelcomeFrame
@@ -917,7 +986,22 @@ MenuFrame.ClipsDescendants = true
 MenuFrame.Visible = false -- empieza cerrado
 MenuFrame.Parent = MenuGui
 addCorner(MenuFrame, 18)
-addStroke(MenuFrame, C_LINE, 1.2, 0)
+-- Borde delgado tipo arcoíris alrededor del menú, con la paleta del script (rojo, naranja, amarillo y rosa), girando sin parar
+local MenuBorder = addStroke(MenuFrame, Color3.fromRGB(255, 255, 255), 1.5, 0)
+local MenuBorderGradient = Instance.new("UIGradient")
+MenuBorderGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 40, 60)),    -- rojo
+    ColorSequenceKeypoint.new(0.25, Color3.fromRGB(255, 140, 30)), -- naranja
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 215, 60)),  -- amarillo
+    ColorSequenceKeypoint.new(0.75, Color3.fromRGB(255, 90, 150)), -- rosa
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 40, 60)),    -- vuelve al rojo (así el giro no tiene cortes)
+})
+MenuBorderGradient.Parent = MenuBorder
+track(RunService.RenderStepped:Connect(function()
+    if MenuFrame.Visible then
+        MenuBorderGradient.Rotation = (os.clock() * 70) % 360
+    end
+end))
 if MENU_SCALE ~= 1 then
     local menuUI = Instance.new("UIScale")
     menuUI.Scale = MENU_SCALE
@@ -1132,7 +1216,7 @@ local TabEntries = {}
 
 local function paintTab(entry, active)
     entry.btn.BackgroundTransparency = active and 0 or 1
-    entry.btn.TextColor3 = active and C_TEXT or C_MUTED
+    entry.label.TextColor3 = active and C_TEXT or C_MUTED
     entry.bar.Visible = active
 end
 
@@ -1148,16 +1232,20 @@ local function makeTab(name, order)
     btn.AutoButtonColor = false
     btn.BackgroundColor3 = Color3.fromRGB(21, 21, 24)
     btn.BackgroundTransparency = 1
-    btn.Text = name
-    btn.TextSize = IsCompactMenu and 11 or 13
-    btn.TextXAlignment = Enum.TextXAlignment.Left
-    setFont(btn, Enum.FontWeight.SemiBold, Enum.Font.GothamBold)
+    btn.Text = "" -- el texto va en una etiqueta aparte, así la barrita blanca no se mueve con el margen del texto
     btn.Parent = LeftPanel
     addCorner(btn, 8)
 
-    local tabPad = Instance.new("UIPadding")
-    tabPad.PaddingLeft = UDim.new(0, IsCompactMenu and 12 or 16)
-    tabPad.Parent = btn
+    local textOffset = IsCompactMenu and 14 or 18
+    local tabLabel = Instance.new("TextLabel")
+    tabLabel.Position = UDim2.new(0, textOffset, 0, 0)
+    tabLabel.Size = UDim2.new(1, -textOffset, 1, 0)
+    tabLabel.BackgroundTransparency = 1
+    tabLabel.Text = name
+    tabLabel.TextSize = IsCompactMenu and 11 or 13
+    tabLabel.TextXAlignment = Enum.TextXAlignment.Left
+    setFont(tabLabel, Enum.FontWeight.SemiBold, Enum.Font.GothamBold)
+    tabLabel.Parent = btn
 
     local bar = Instance.new("Frame") -- barrita blanca de la pestaña activa
     bar.AnchorPoint = Vector2.new(0, 0.5)
@@ -1169,7 +1257,7 @@ local function makeTab(name, order)
     bar.Parent = btn
     addCorner(bar, 2)
 
-    TabEntries[name] = {btn = btn, bar = bar}
+    TabEntries[name] = {btn = btn, bar = bar, label = tabLabel}
     paintTab(TabEntries[name], false)
 
     local page = makePage()
@@ -1186,8 +1274,16 @@ local PageAim = makeTab("AIM", 1)
 local PageESP = makeTab("ESP", 2)
 local PageWL = makeTab("WHITELIST", 3)
 local PageCover = makeTab("COVER", 4)
+local PageConfig = makeTab("CONFIG", 5)
 
 -- Piezas para armar las filas del menú
+local UIRefreshers = {} -- cada interruptor / barra se anota aquí para repintarse al resetear la config
+local function RefreshAllUI()
+    for _, fn in ipairs(UIRefreshers) do
+        pcall(fn)
+    end
+end
+
 local pageOrder = {}
 local function nextOrder(page)
     pageOrder[page] = (pageOrder[page] or 0) + 1
@@ -1214,7 +1310,8 @@ end
 
 local function addNote(page, text)
     local l = Instance.new("TextLabel")
-    l.Size = UDim2.new(1, 0, 0, IsCompactMenu and 30 or 20)
+    l.Size = UDim2.new(1, 0, 0, 14)
+    l.AutomaticSize = Enum.AutomaticSize.Y
     l.LayoutOrder = nextOrder(page)
     l.BackgroundTransparency = 1
     l.Text = text
@@ -1284,6 +1381,7 @@ local function addToggle(page, text, getter, onClick)
         }):Play()
     end
     refresh()
+    table.insert(UIRefreshers, refresh)
 
     local hit = Instance.new("TextButton")
     hit.Size = UDim2.new(1, 0, 1, 0)
@@ -1352,6 +1450,88 @@ local function addStepper(page, labelText, getter, minV, maxV, step, onChange)
     makeStepBtn("+", -10, step)
 
     refresh()
+    table.insert(UIRefreshers, refresh)
+    return refresh
+end
+
+-- Fila con barra deslizante (mouse y celular). Devuelve la función que repinta.
+local function addSlider(page, labelText, getter, minV, maxV, onChange)
+    local rowH = IsCompactMenu and 46 or 52
+    local row = makeRow(page, rowH)
+    local label = rowLabel(row, "", true)
+    label.Position = UDim2.new(0, 12, 0, 5)
+    label.Size = UDim2.new(1, -24, 0, 20)
+
+    local bar = Instance.new("Frame")
+    bar.Position = UDim2.new(0, 12, 0, rowH - 17)
+    bar.Size = UDim2.new(1, -24, 0, 6)
+    bar.BackgroundColor3 = C_BOX
+    bar.BorderSizePixel = 0
+    bar.Parent = row
+    addCorner(bar, 3)
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.BackgroundColor3 = C_SWITCH_ON
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    addCorner(fill, 3)
+
+    local knob = Instance.new("Frame")
+    knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    knob.Size = UDim2.fromOffset(14, 14)
+    knob.Position = UDim2.new(0, 0, 0.5, 0)
+    knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 2
+    knob.Parent = bar
+    addCorner(knob, 7)
+
+    local hit = Instance.new("TextButton") -- zona invisible más grande para agarrar la barra fácil
+    hit.Position = UDim2.new(0, 0, 0, rowH - 32)
+    hit.Size = UDim2.new(1, 0, 0, 32)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.ZIndex = 3
+    hit.Parent = row
+
+    local function refresh()
+        local v = math.clamp(tonumber(getter()) or minV, minV, maxV)
+        local a = (v - minV) / (maxV - minV)
+        fill.Size = UDim2.new(a, 0, 1, 0)
+        knob.Position = UDim2.new(a, 0, 0.5, 0)
+        label.Text = labelText .. ": " .. tostring(math.floor(v + 0.5))
+    end
+    refresh()
+    table.insert(UIRefreshers, refresh)
+
+    local dragging = false
+    local function fromInput(input)
+        local w = bar.AbsoluteSize.X
+        if w <= 0 then return end
+        local a = math.clamp((input.Position.X - bar.AbsolutePosition.X) / w, 0, 1)
+        onChange(math.floor(minV + a * (maxV - minV) + 0.5))
+        refresh()
+    end
+
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            page.ScrollingEnabled = false -- el scroll de la página no se mueve mientras arrastras la barra
+            fromInput(input)
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    page.ScrollingEnabled = true
+                end
+            end)
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            fromInput(input)
+        end
+    end))
     return refresh
 end
 
@@ -1390,6 +1570,16 @@ refreshFull = addToggle(PageAim, "AIMBOT FULL", function() return Settings.AimMo
 end)
 addNote(PageAim, "Mantén el click derecho para apuntar.")
 
+addSection(PageAim, "CÁMARA AL APUNTAR")
+addToggle(PageAim, "ALEJAR CÁMARA (FOV)", function() return Settings.AimFOV_Enabled end, function()
+    Settings.AimFOV_Enabled = not Settings.AimFOV_Enabled
+    PlayFX(Settings.AimFOV_Enabled and "on" or "off")
+end)
+addSlider(PageAim, "CUÁNTO SE ALEJA (FOV)", function() return Settings.AimFOV_Value end, 70, 120, function(v)
+    Settings.AimFOV_Value = v
+end)
+addNote(PageAim, "70 = sin alejar. Más alto = más gran angular. Valor de siempre: 105.")
+
 -- ===== Página ESP =====
 addSection(PageESP, "ESP DE ARMAS")
 addToggle(PageESP, "ESP DE IMÁGENES", function() return Settings.WeaponImageESP end, function()
@@ -1401,12 +1591,16 @@ addToggle(PageESP, "ESP DE TEXTO", function() return Settings.WeaponTextESP end,
     PlayFX(Settings.WeaponTextESP and "on" or "off")
 end)
 local setSideText
+local function RefreshSideText()
+    setSideText(Settings.ImageSide == "Left" and "◀ IZQUIERDA" or "DERECHA ▶")
+end
 setSideText = addValueRow(PageESP, "LADO DE LAS IMÁGENES", function()
     Settings.ImageSide = Settings.ImageSide == "Left" and "Right" or "Left"
     PlayFX("side")
-    setSideText(Settings.ImageSide == "Left" and "◀ IZQUIERDA" or "DERECHA ▶")
+    RefreshSideText()
 end)
-setSideText(Settings.ImageSide == "Left" and "◀ IZQUIERDA" or "DERECHA ▶")
+RefreshSideText()
+table.insert(UIRefreshers, RefreshSideText)
 
 addSection(PageESP, "BARRA DE VIDA")
 addToggle(PageESP, "BARRA DE VIDA", function() return Settings.HealthBar end, function()
@@ -1557,6 +1751,44 @@ TextBox.FocusLost:Connect(function(enterPressed)
     if enterPressed then
         AddToWhitelist()
     end
+end)
+UpdateWhitelistUI() -- muestra los amigos que venían en la config guardada
+
+-- ===== Página CONFIG: guardar y resetear =====
+addSection(PageConfig, "CONFIGURACIÓN Y GUARDADO")
+local SaveBtn = addButtonRow(PageConfig, "GUARDAR CONFIG")
+local ResetBtn = addButtonRow(PageConfig, "RESETEAR CONFIG")
+ResetBtn.TextColor3 = Color3.fromRGB(255, 130, 130)
+local CfgNote = addNote(PageConfig, "Guardado manual: tus cambios se guardan cuando pulsas GUARDAR CONFIG (ajustes y whitelist) y se cargan solos al iniciar el script. RESETEAR vuelve los ajustes a los de fábrica y borra el archivo guardado; tu whitelist no se borra.")
+
+local function flashButton(btn, text, original)
+    btn.Text = text
+    task.delay(1.5, function()
+        if btn.Parent then btn.Text = original end
+    end)
+end
+
+SaveBtn.MouseButton1Click:Connect(function()
+    if SaveConfig() then
+        PlayFX("on")
+        flashButton(SaveBtn, "¡GUARDADO!", "GUARDAR CONFIG")
+    else
+        PlayFX("off")
+        flashButton(SaveBtn, "NO SE PUDO GUARDAR", "GUARDAR CONFIG")
+        CfgNote.Text = "Tu ejecutor no permite guardar archivos (no tiene writefile), por eso no se pudo guardar."
+    end
+end)
+
+ResetBtn.MouseButton1Click:Connect(function()
+    PlayFX("remove")
+    if delfile and isfile then
+        pcall(function()
+            if isfile(CONFIG_FILE) then delfile(CONFIG_FILE) end
+        end)
+    end
+    ResetToDefaultSettings()
+    RefreshAllUI() -- todos los interruptores, barras y valores del menú se actualizan
+    flashButton(ResetBtn, "¡RESTABLECIDO!", "RESETEAR CONFIG")
 end)
 
 -- Minimizar / maximizar (solo queda la cabecera)
@@ -1803,11 +2035,13 @@ local function AimStep(dt)
         TargetStatusLabel.Text = IDLE_TEXT
     end
 
-    -- FOV: solo se toca mientras apuntas y al regresar a la normalidad (no pelea con el FOV del juego el resto del tiempo)
+    -- FOV: solo se toca mientras apuntas y al regresar a la normalidad (no pelea con el FOV del juego el resto del tiempo).
+    -- Si apagas "Alejar cámara" en el menú, la cámara no se mueve al apuntar.
     local fovAlpha = 1 - (0.75 ^ (dt * 60))
-    if isActivelyAimingAtTarget then
+    if isActivelyAimingAtTarget and Settings.AimFOV_Enabled then
         fovModified = true
-        Camera.FieldOfView = Camera.FieldOfView + (AimFOV - Camera.FieldOfView) * fovAlpha
+        local targetFov = math.clamp(tonumber(Settings.AimFOV_Value) or 105, 70, 120)
+        Camera.FieldOfView = Camera.FieldOfView + (targetFov - Camera.FieldOfView) * fovAlpha
     elseif fovModified then
         Camera.FieldOfView = Camera.FieldOfView + (NormalFOV - Camera.FieldOfView) * fovAlpha
         if math.abs(Camera.FieldOfView - NormalFOV) < 0.5 then
