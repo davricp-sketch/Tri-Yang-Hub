@@ -1,0 +1,1821 @@
+-- Tri-Yang Hub 💤 - Soft Aim + Aimbot + ESP de armas + Whitelist (clic en el Target Tracker = abrir/cerrar menú)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- Si ejecutas el script otra vez, primero se limpia la ejecución anterior (evita menús y aimbots duplicados)
+if _G.TriYangHubCleanup then
+    pcall(_G.TriYangHubCleanup)
+end
+local runId = (_G.TriYangRunId or 0) + 1
+_G.TriYangRunId = runId
+local unloaded = false
+local function alive()
+    return not unloaded and _G.TriYangRunId == runId
+end
+
+local connections = {}
+local guis = {}
+
+local function track(conn)
+    table.insert(connections, conn)
+    return conn
+end
+
+local ESP_TAG_NAMES = {"TriYang_NameTag", "TriYang_HealthBar", "TriYang_WeaponTag", "TriYang_WeaponImg"}
+
+_G.TriYangHubCleanup = function()
+    unloaded = true
+    for _, c in ipairs(connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    for _, g in ipairs(guis) do
+        pcall(function() g:Destroy() end)
+    end
+    pcall(function() RunService:UnbindFromRenderStep("TriYangAim") end)
+    for _, p in ipairs(Players:GetPlayers()) do
+        local ch = p.Character
+        if ch then
+            local h = ch:FindFirstChild("TriYang_Highlight")
+            if h then h:Destroy() end
+            local r = ch:FindFirstChild("HumanoidRootPart")
+            if r then
+                for _, n in ipairs(ESP_TAG_NAMES) do
+                    local t = r:FindFirstChild(n)
+                    if t then t:Destroy() end
+                end
+            end
+        end
+    end
+end
+
+-- Configuración del aimbot
+local MaxDistance = 140
+local FOVRadius = 300
+local MaxFrontAngle = 0.50
+local NormalFOV = 70
+local AimFOV = 105
+
+-- Calibración del aim de carro (tomada del DVDR HUB V5, en studs): la cámara del vehículo queda corrida
+-- a la derecha y arriba, así que se apunta un poco a la izquierda/abajo de la cabeza del rival.
+-- Si cae a la derecha de la cabeza: sube OffsetRight. Si cae muy alto: sube OffsetUp.
+local VehicleAim_OffsetRight = 2.10
+local VehicleAim_OffsetUp = 2.15
+
+-- Opciones del menú (se pueden cambiar desde el menú)
+local Settings = {
+    WeaponImageESP = true,   -- imágenes de armas en columna vertical (puño arriba)
+    WeaponTextESP = true,    -- nombres de armas debajo del jugador
+    ImageSide = "Right",     -- "Left" = izquierda del jugador | "Right" = derecha
+    HealthBar = true,        -- barra de vida vertical (colores calientes)
+    AimMode = "Disimulado",  -- "Disimulado" = el soft aim de siempre | "Full" = Aimbot 100% (del DVDR): se clava en la cabeza al instante
+    NameCover_Enabled = false, -- Name Cover (ocultador de nombre) viene apagado
+    NameCover_AimSize = 130,   -- tamaño (%) del cuadro mientras apuntas
+    NameCover_AimHeight = 19,
+    NameCover_IdleSize = 102,  -- tamaño (%) del cuadro cuando NO apuntas
+    NameCover_IdleHeight = 21,
+}
+
+local IsAimingActive = false -- true mientras mantienes el click derecho (lo usa el Name Cover para cambiar de perfil)
+local NAME_COVER_SPEED = 2.5 -- qué tan rápido cambia de color el cuadro (sube el número = más rápido)
+
+-- Tabla de Whitelist (Amigos que no se atacan). Guarda el nombre en minúsculas para no fallar por mayúsculas
+local Whitelist = {}
+
+local function IsWhitelisted(player)
+    return Whitelist[player.Name:lower()] ~= nil or Whitelist[player.DisplayName:lower()] ~= nil
+end
+
+-- Crea un ScreenGui que no se borra al reaparecer
+local function makeGui(name)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = name
+    gui.ResetOnSpawn = false
+    pcall(function() gui.Parent = CoreGui end)
+    if not gui.Parent then
+        gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+    table.insert(guis, gui)
+    return gui
+end
+
+-- 1. Pantalla de Bienvenida
+local WelcomeGui = makeGui("TriYangWelcomeGUI")
+
+local WelcomeFrame = Instance.new("Frame")
+WelcomeFrame.Size = UDim2.new(0, 500, 0, 190)
+WelcomeFrame.Position = UDim2.new(0.5, -250, 0.5, -95)
+WelcomeFrame.BackgroundColor3 = Color3.fromRGB(15, 12, 25)
+WelcomeFrame.BorderSizePixel = 0
+WelcomeFrame.ClipsDescendants = true
+WelcomeFrame.Parent = WelcomeGui
+
+local WelcomeCorner = Instance.new("UICorner")
+WelcomeCorner.CornerRadius = UDim.new(0, 18)
+WelcomeCorner.Parent = WelcomeFrame
+
+local WelcomeGradient = Instance.new("UIGradient")
+WelcomeGradient.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(138, 43, 226)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(30, 144, 255))
+})
+WelcomeGradient.Rotation = 45
+WelcomeGradient.Parent = WelcomeFrame
+
+local WelcomeInner = Instance.new("Frame")
+WelcomeInner.Size = UDim2.new(1, -4, 1, -4)
+WelcomeInner.Position = UDim2.new(0, 2, 0, 2)
+WelcomeInner.BackgroundColor3 = Color3.fromRGB(18, 15, 28)
+WelcomeInner.BackgroundTransparency = 0.22
+WelcomeInner.BorderSizePixel = 0
+WelcomeInner.Parent = WelcomeFrame
+
+local WelcomeInnerCorner = Instance.new("UICorner")
+WelcomeInnerCorner.CornerRadius = UDim.new(0, 16)
+WelcomeInnerCorner.Parent = WelcomeInner
+
+local WelcomeText = Instance.new("TextLabel")
+WelcomeText.Size = UDim2.new(1, 0, 1, 0)
+WelcomeText.BackgroundTransparency = 1
+WelcomeText.Text = "WELCOME TO\nTri-Yang Hub 💤"
+WelcomeText.TextColor3 = Color3.fromRGB(255, 255, 255)
+WelcomeText.TextSize = 36
+WelcomeText.Font = Enum.Font.GothamBold
+WelcomeText.TextWrapped = true
+WelcomeText.Parent = WelcomeInner
+
+-- 2. Cuadro Rojo Superior (Target Tracker). Al darle clic se abre / cierra el menú
+local IDLE_TEXT = "En espera (Mantén Click Derecho)\nToca este cuadro para abrir el menú"
+
+local TargetGui = makeGui("TriYangTargetGUI")
+
+local TargetFrame = Instance.new("Frame")
+TargetFrame.Size = UDim2.new(0, 280, 0, 70)
+TargetFrame.Position = UDim2.new(0.5, -140, 0, -300)
+TargetFrame.BackgroundColor3 = Color3.fromRGB(40, 10, 10)
+TargetFrame.BorderSizePixel = 0
+TargetFrame.Parent = TargetGui
+
+local TargetCorner = Instance.new("UICorner")
+TargetCorner.CornerRadius = UDim.new(0, 12)
+TargetCorner.Parent = TargetFrame
+
+local TargetStroke = Instance.new("UIStroke")
+TargetStroke.Color = Color3.fromRGB(255, 50, 50)
+TargetStroke.Thickness = 1.5
+TargetStroke.Parent = TargetFrame
+
+local TargetTitle = Instance.new("TextLabel")
+TargetTitle.Size = UDim2.new(1, 0, 0, 22)
+TargetTitle.BackgroundTransparency = 1
+TargetTitle.Text = "🔴 TRI-YANG TARGET TRACKER"
+TargetTitle.TextColor3 = Color3.fromRGB(255, 120, 120)
+TargetTitle.TextSize = 12
+TargetTitle.Font = Enum.Font.GothamBold
+TargetTitle.Parent = TargetFrame
+
+local TargetStatusLabel = Instance.new("TextLabel")
+TargetStatusLabel.Size = UDim2.new(1, -15, 0, 38)
+TargetStatusLabel.Position = UDim2.new(0, 7, 0, 25)
+TargetStatusLabel.BackgroundTransparency = 1
+TargetStatusLabel.Text = IDLE_TEXT
+TargetStatusLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+TargetStatusLabel.TextSize = 11
+TargetStatusLabel.Font = Enum.Font.GothamMedium
+TargetStatusLabel.TextWrapped = true
+TargetStatusLabel.Parent = TargetFrame
+
+-- Botón invisible que cubre todo el tracker
+local TargetButton = Instance.new("TextButton")
+TargetButton.Name = "MenuToggle"
+TargetButton.Size = UDim2.new(1, 0, 1, 0)
+TargetButton.BackgroundTransparency = 1
+TargetButton.Text = ""
+TargetButton.ZIndex = 10
+TargetButton.Parent = TargetFrame
+
+-- 3. ARMAS: datos, nombres e imágenes (tomado del DVDR HUB V5)
+local WeaponRarityColors = {
+    ["Legendary"] = Color3.fromRGB(255, 215, 0),
+    ["Epic"] = Color3.fromRGB(128, 0, 128),
+    ["Rare"] = Color3.fromRGB(0, 120, 255),
+    ["Uncommon"] = Color3.fromRGB(140, 142, 150)
+}
+
+-- Rarezas de menor a mayor: Gris < Verde < Azul < Morado < Amarillo
+local WeaponTiers = {
+    {Rank = 1, Color = Color3.fromRGB(140, 142, 150), Names = {"uncommon"}},
+    {Rank = 2, Color = Color3.fromRGB(60, 220, 90),   Names = {"green", "verde"}},
+    {Rank = 3, Color = Color3.fromRGB(0, 120, 255),   Names = {"rare"}},
+    {Rank = 4, Color = Color3.fromRGB(170, 70, 255),  Names = {"epic"}},
+    {Rank = 5, Color = Color3.fromRGB(255, 215, 0),   Names = {"legendary"}},
+}
+local WeaponTierByName = {}
+for _, tier in ipairs(WeaponTiers) do
+    for _, n in ipairs(tier.Names) do WeaponTierByName[n] = tier end
+end
+
+-- Catálogo de nombres por malla (hay armas cuyo nombre es un número)
+local WeaponToolNamesCache = {}
+local WeaponCacheBuilt = false
+
+local function BuildWeaponToolCache()
+    if WeaponCacheBuilt then return end
+    WeaponCacheBuilt = true
+    local count = 0
+    local sources = {game:GetService("ReplicatedStorage"), game:GetService("StarterPack"), game:GetService("Lighting"), game:GetService("ReplicatedFirst")}
+    for _, source in pairs(sources) do
+        for _, tool in pairs(source:GetDescendants()) do
+            if tool:IsA("Tool") and not tonumber(tool.Name) then
+                local handle = tool:FindFirstChild("Handle")
+                local mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
+                if mesh then
+                    local meshId = mesh.MeshId
+                    if meshId ~= "" then WeaponToolNamesCache[meshId] = tool.Name end
+                end
+            end
+            count = count + 1
+            if count % 400 == 0 then task.wait() end -- escaneo suave: no congela el juego
+        end
+    end
+end
+
+local function GetWeaponInfo(tool)
+    if not tool or not tool:IsA("Tool") then return nil end
+    local rarity = tool:GetAttribute("RarityName") or tool:GetAttribute("Rarity")
+    if not rarity or rarity == "Common" or rarity == "Común" then return nil end
+
+    local tier = WeaponTierByName[tostring(rarity):lower()]
+    local color = WeaponRarityColors[rarity] or (tier and tier.Color) or Color3.new(1, 1, 1)
+    local name = tool.Name
+
+    if tonumber(name) then
+        local handle = tool:FindFirstChild("Handle")
+        local mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
+        if mesh then
+            name = WeaponToolNamesCache[mesh.MeshId] or name
+        end
+    end
+    if name:lower():find("fist") or name:lower():find("puño") then return nil end
+    return {Text = name, Color = color, Rank = tier and tier.Rank or 0}
+end
+
+local WeaponImageIds = {
+ mp5 = "73572504093477", ak47 = "115396976357392", p226 = "139829269456609", draco = "114827738390739",
+ doublebarrel = "107909469982223", pumpkinlauncher = "134270548901471", tacticalshovel = "132465715652314",
+ saffnow = "136759456291681", g3 = "125236397168957", remintong = "131113188368844", remington = "131113188368844",
+ c9 = "81762302003727", metalbat = "140262558490185", tacticalknife = "74429226407243", uzi = "85164127754144",
+ wrench = "86413854869486", tacticalaxe = "122904366980256", fyingpan = "122017043227514", fryingpan = "122017043227514",
+ flyingpan = "122017043227514", anaconda = "88461893153078", m249 = "91326220499240", ametralladora = "91326220499240",
+ machinegun = "91326220499240", butcherknife = "117429451271099", barbedbat = "115837203897396", axe = "72293579913994",
+ sledgehammer = "81703456636939", crossbow = "139534744308780", combataxe = "89626489147507",
+ huntingrifle = "106303221878107", pupleshovel = "139304148029652", purpleshovel = "139304148029652",
+ epicshovel = "139304148029652", energyshot = "124085427682531", m24 = "109068962002337", machete = "102198628199668", switchblade = "117644369825651",
+}
+
+-- Nombres alternativos (minúsculas, sin espacios ni símbolos) -> arma de WeaponImageIds.
+local WeaponImageAliases = {
+ -- bate de metal
+ batedemetal = "metalbat", batemetal = "metalbat", batemetalico = "metalbat", batedealuminio = "metalbat",
+ aluminumbat = "metalbat", aluminiumbat = "metalbat", baseballbat = "metalbat", steelbat = "metalbat", ironbat = "metalbat",
+ -- bate con alambre
+ batedealambre = "barbedbat", batealambre = "barbedbat", barbedwirebat = "barbedbat",
+ -- saffnow y variantes
+ safnow = "saffnow", saffnowv2 = "saffnow",
+ -- pala negra legendaria (NO la Rusty Shovel)
+ blackshovel = "tacticalshovel", legendaryshovel = "tacticalshovel", palanegra = "tacticalshovel", palalegendaria = "tacticalshovel",
+ palatactica = "tacticalshovel",
+ -- nombres en español de armas de la lista
+ cuchillotactico = "tacticalknife", cuchillocarnicero = "butcherknife", navaja = "switchblade", hachatactica = "tacticalaxe",
+ hachadecombate = "combataxe", sarten = "fryingpan", llaveinglesa = "wrench", ballesta = "crossbow",
+ rifledecaza = "huntingrifle", lanzacalabazas = "pumpkinlauncher",
+}
+
+local WeaponImageKeysByLength = {}
+for k in pairs(WeaponImageIds) do WeaponImageKeysByLength[#WeaponImageKeysByLength + 1] = k end
+for k in pairs(WeaponImageAliases) do WeaponImageKeysByLength[#WeaponImageKeysByLength + 1] = k end
+table.sort(WeaponImageKeysByLength, function(a, b) return #a > #b end)
+local WEAPON_FIST_ID = "127297723419223" -- el puño: siempre va primero
+local WEAPON_IMG_MAX = 6 -- puño + hasta 5 armas
+local WeaponImageNameCache = {}   -- nombre normalizado -> id (o false si no se encontró), para no repetir la búsqueda
+local WeaponImageWarned = {}
+
+local function WImgResolveKey(k)
+ return WeaponImageIds[k] or (WeaponImageAliases[k] and WeaponImageIds[WeaponImageAliases[k]]) or nil
+end
+
+local function WImgFindByName(rawName)
+ local raw = tostring(rawName or "")
+ local full = raw:lower():gsub("[^%w]", "")
+ if full == "" or tonumber(full) then return nil end
+ -- Rusty Shovel NO es la pala negra legendaria: sin imagen
+ if (full:find("rusty", 1, true) and (full:find("shovel", 1, true) or full:find("pala", 1, true))) or full:find("palaoxidada", 1, true) then return nil end
+ local cached = WeaponImageNameCache[full]
+ if cached ~= nil then return cached or nil end
+
+ -- Solo las armas de la lista: nombre exacto, o un nombre que CONTIENE el de la lista (ej. "Purple Saffnow", "AK-47 Gold").
+ -- Cualquier otra cosa (cylinder block, etc.) se queda sin imagen.
+ local found = WImgResolveKey(full)
+ if not found then
+  local spaced = raw:gsub("(%l)(%u)", "%1 %2"):lower()
+  local tokens = {}
+  for w in spaced:gmatch("%w+") do tokens[#tokens + 1] = w end
+  for _, k in ipairs(WeaponImageKeysByLength) do
+   local hit
+   if #k >= 5 then
+    hit = full:find(k, 1, true) ~= nil
+   else
+    hit = #k >= 4 and ((full:sub(1, #k) == k) or (full:sub(-#k) == k))
+    if not hit then
+     for _, w in ipairs(tokens) do if w == k then hit = true break end end
+    end
+   end
+   if hit then found = WImgResolveKey(k) break end
+  end
+ end
+ WeaponImageNameCache[full] = found or false
+ return found
+end
+
+local function WeaponImageIdFor(tool)
+ local names = {}
+ local mesh
+ do
+  local handle = tool:FindFirstChild("Handle")
+  mesh = handle and (handle:FindFirstChildOfClass("SpecialMesh") or (handle:IsA("MeshPart") and handle))
+ end
+ if tonumber(tool.Name) then
+  -- armas cuyo nombre es un número: se resuelven por la malla
+  if mesh and WeaponToolNamesCache[mesh.MeshId] then names[#names + 1] = WeaponToolNamesCache[mesh.MeshId] end
+ else
+  names[#names + 1] = tool.Name
+  -- aprende: esta malla pertenece a esta arma (sirve para otras armas con nombre numérico)
+  if mesh and mesh.MeshId ~= "" and not WeaponToolNamesCache[mesh.MeshId] then WeaponToolNamesCache[mesh.MeshId] = tool.Name end
+ end
+ pcall(function()
+  for _, attr in ipairs({"DisplayName", "WeaponName", "ItemName"}) do
+   local v = tool:GetAttribute(attr)
+   if type(v) == "string" and #v < 40 then names[#names + 1] = v end
+  end
+ end)
+ local lname = tool.Name:lower()
+ if lname:find("fist") or lname:find("puño") or lname == "hands" or lname:find("phone") or lname:find("keys") then return nil end
+ for _, nm in ipairs(names) do
+  local id = WImgFindByName(nm)
+  if id then return id end
+ end
+ return nil
+end
+
+
+-- 4. ESP Chams (Highlight) + Nombres + Barra de vida (rojo = enemigo, verde = amigo en whitelist)
+local ENEMY_FILL = Color3.fromRGB(255, 40, 60)
+local ENEMY_OUTLINE = Color3.fromRGB(255, 0, 0)
+local ENEMY_TEXT = Color3.fromRGB(255, 80, 80)
+local FRIEND_FILL = Color3.fromRGB(40, 255, 100)
+local FRIEND_OUTLINE = Color3.fromRGB(0, 200, 60)
+local FRIEND_TEXT = Color3.fromRGB(80, 255, 120)
+
+local function PaintESP(player)
+    local char = player.Character
+    if not char then return end
+    local friend = IsWhitelisted(player)
+
+    local highlight = char:FindFirstChild("TriYang_Highlight")
+    if highlight then
+        highlight.FillColor = friend and FRIEND_FILL or ENEMY_FILL
+        highlight.OutlineColor = friend and FRIEND_OUTLINE or ENEMY_OUTLINE
+    end
+
+    local root = char:FindFirstChild("HumanoidRootPart")
+    local tag = root and root:FindFirstChild("TriYang_NameTag")
+    local label = tag and tag:FindFirstChildOfClass("TextLabel")
+    if label then
+        label.TextColor3 = friend and FRIEND_TEXT or ENEMY_TEXT
+    end
+end
+
+local function RefreshAllESP()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            PaintESP(p)
+        end
+    end
+end
+
+-- Barra de vida: vertical, a la izquierda del jugador. Su color cambia seguido entre rojo, naranja y ámbar
+local HealthBars = {} -- [fill] = {hum = Humanoid, gui = BillboardGui}
+
+local function WarmColor()
+    local s = math.sin(os.clock() * 3.2) -- -1 a 1, va y viene rápido
+    local hue = (0.035 + 0.075 * s) % 1  -- de rojo carmesí, pasando por naranja, hasta ámbar
+    return Color3.fromHSV(hue, 0.92, 1)
+end
+
+local function CreateHealthBar(char, root)
+    local old = root:FindFirstChild("TriYang_HealthBar")
+    if old then old:Destroy() end
+
+    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 3)
+    if not hum or not root.Parent then return end
+
+    local bar = Instance.new("BillboardGui")
+    bar.Name = "TriYang_HealthBar"
+    bar.Size = UDim2.new(0.5, 0, 5.4, 0) -- en studs: crece y encoge con la distancia
+    bar.StudsOffset = Vector3.new(-2.1, 0.1, 0)
+    bar.AlwaysOnTop = true
+    bar.LightInfluence = 0
+    bar.Enabled = Settings.HealthBar
+    bar.Parent = root
+
+    local back = Instance.new("Frame")
+    back.Name = "Back"
+    back.Size = UDim2.new(1, 0, 1, 0)
+    back.BackgroundColor3 = Color3.fromRGB(10, 10, 12)
+    back.BackgroundTransparency = 0.2
+    back.BorderSizePixel = 0
+    back.Parent = bar
+
+    local backStroke = Instance.new("UIStroke")
+    backStroke.Color = Color3.fromRGB(0, 0, 0)
+    backStroke.Thickness = 1
+    backStroke.Parent = back
+
+    local fill = Instance.new("Frame") -- se llena de abajo hacia arriba
+    fill.Name = "Fill"
+    fill.AnchorPoint = Vector2.new(0, 1)
+    fill.Position = UDim2.new(0, 0, 1, 0)
+    fill.Size = UDim2.new(1, 0, math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1), 0)
+    fill.BackgroundColor3 = WarmColor()
+    fill.BorderSizePixel = 0
+    fill.Parent = back
+
+    HealthBars[fill] = {hum = hum, gui = bar}
+end
+
+local function ApplyESP(player)
+    if player == LocalPlayer then return end
+
+    local function setupCharacter(char)
+        if not char then return end
+
+        local oldHighlight = char:FindFirstChild("TriYang_Highlight")
+        if oldHighlight then oldHighlight:Destroy() end
+
+        local rootPart = char:WaitForChild("HumanoidRootPart", 5)
+        if not char.Parent or not alive() then return end -- el personaje desapareció mientras esperábamos
+
+        if rootPart then
+            local oldTag = rootPart:FindFirstChild("TriYang_NameTag")
+            if oldTag then oldTag:Destroy() end
+        end
+
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "TriYang_Highlight"
+        highlight.Adornee = char
+        highlight.FillTransparency = 0.5
+        highlight.OutlineTransparency = 0
+        highlight.Parent = char
+
+        if rootPart then
+            local billboard = Instance.new("BillboardGui")
+            billboard.Name = "TriYang_NameTag"
+            billboard.Size = UDim2.new(0, 200, 0, 40)
+            billboard.StudsOffset = Vector3.new(0, -3.2, 0)
+            billboard.AlwaysOnTop = true
+            billboard.Parent = rootPart
+
+            local textLabel = Instance.new("TextLabel")
+            textLabel.Size = UDim2.new(1, 0, 1, 0)
+            textLabel.BackgroundTransparency = 1
+            textLabel.TextStrokeTransparency = 0
+            textLabel.TextSize = 13
+            textLabel.Font = Enum.Font.GothamBold
+            textLabel.Text = player.Name
+            textLabel.Parent = billboard
+
+            CreateHealthBar(char, rootPart)
+        end
+
+        PaintESP(player)
+    end
+
+    track(player.CharacterAdded:Connect(setupCharacter))
+    if player.Character then
+        task.spawn(setupCharacter, player.Character)
+    end
+end
+
+-- Un solo bucle actualiza todas las barras de vida (color cálido + tamaño según la vida)
+track(RunService.RenderStepped:Connect(function()
+    if not alive() then return end
+    local col = WarmColor()
+    local show = Settings.HealthBar
+    for fill, data in pairs(HealthBars) do
+        local hum, gui = data.hum, data.gui
+        if fill.Parent and gui.Parent and hum.Parent then
+            gui.Enabled = show
+            if show then
+                fill.BackgroundColor3 = col
+                fill.Size = UDim2.new(1, 0, math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1), 0)
+            end
+        else
+            HealthBars[fill] = nil
+        end
+    end
+end))
+
+-- 5. ESP DE ARMAS (TEXTO): debajo del jugador, igual que el original (máx. 2 armas, color por rareza)
+local function GetWeaponTag(root)
+    local tag = root:FindFirstChild("TriYang_WeaponTag")
+    if tag then return tag end
+    -- Mismo centro que la etiqueta del nombre; las armas van debajo del texto del nombre.
+    tag = Instance.new("BillboardGui")
+    tag.Name = "TriYang_WeaponTag"
+    tag.Size = UDim2.new(0, 200, 0, 80)
+    tag.StudsOffset = Vector3.new(0, -3.2, 0)
+    tag.AlwaysOnTop = true
+    tag.Enabled = false
+    tag.Parent = root
+    for i = 1, 2 do
+        local l = Instance.new("TextLabel")
+        l.Name = "Item" .. i
+        l.BackgroundTransparency = 1
+        l.Size = UDim2.new(1, 0, 0, 16)
+        l.Position = UDim2.new(0, 0, 0.5, 12 + (i - 1) * 15)
+        l.TextStrokeTransparency = 0
+        l.Font = Enum.Font.GothamBold
+        l.TextSize = 13
+        l.Text = ""
+        l.Visible = false
+        l.Parent = tag
+    end
+    return tag
+end
+
+local function ClearWeaponTags()
+    for _, player in ipairs(Players:GetPlayers()) do
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        local tag = root and root:FindFirstChild("TriYang_WeaponTag")
+        if tag then pcall(function() tag:Destroy() end) end
+    end
+end
+
+local function UpdateWeaponTag(player)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (char and hum and root and hum.Health > 0) then
+        local old = root and root:FindFirstChild("TriYang_WeaponTag")
+        if old then old.Enabled = false end
+        return
+    end
+
+    local tools = {}
+    local equipped = char:FindFirstChildOfClass("Tool")
+    if equipped then table.insert(tools, equipped) end
+    local bp = player:FindFirstChild("Backpack")
+    if bp then
+        for _, v in ipairs(bp:GetChildren()) do table.insert(tools, v) end
+    end
+
+    local all = {}
+    for _, t in ipairs(tools) do
+        local info = GetWeaponInfo(t)
+        if info then table.insert(all, info) end
+    end
+    table.sort(all, function(a, b) return a.Rank > b.Rank end) -- las más raras primero
+
+    local tag = GetWeaponTag(root)
+    for i = 1, 2 do
+        local label = tag:FindFirstChild("Item" .. i)
+        local data = all[i]
+        if label then
+            if data then
+                label.Text = "[" .. data.Text .. "]"
+                label.TextColor3 = data.Color
+                label.Visible = true
+            else
+                label.Visible = false
+            end
+        end
+    end
+    tag.Enabled = #all > 0
+end
+
+-- 6. ESP DE ARMAS (IMÁGENES): columna vertical a la izquierda o derecha del jugador, el puño siempre arriba
+local WeaponImageLast = setmetatable({}, {__mode = "k"}) -- [Player] = {ids, t}
+local WeaponImageIcons = setmetatable({}, {__mode = "k"}) -- [ImageLabel] = Frame del filtro arcoíris (igual que DVDR)
+
+local WeaponImageSize = (UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled) and 24 or 30 -- mismo tamaño que el ESP de imágenes del DVDR (30 px en PC, 24 en celular)
+
+local function ImageColumnX()
+    return Settings.ImageSide == "Left" and -2.6 or 1.5 -- la barra de vida va a la izquierda, por eso la izquierda queda más afuera
+end
+local IMAGE_COLUMN_Y = -0.5
+
+local function MakeWeaponImageSlot(column, i)
+    local slot = Instance.new("Frame")
+    slot.Name = "Slot" .. i
+    slot.Size = UDim2.new(1, 0, 1 / WEAPON_IMG_MAX, 0)
+    slot.Position = UDim2.new(0, 0, (i - 1) / WEAPON_IMG_MAX, 0)
+    slot.BackgroundColor3 = Color3.fromRGB(10, 10, 14)
+    slot.BackgroundTransparency = 0.45
+    slot.BorderSizePixel = 0
+    slot.Visible = false
+    slot.Parent = column
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 5)
+    corner.Parent = slot
+
+    local icon = Instance.new("ImageLabel")
+    icon.Name = "Icon"
+    icon.Size = UDim2.new(1, -4, 1, -4)
+    icon.Position = UDim2.new(0, 2, 0, 2)
+    icon.BackgroundTransparency = 1
+    icon.ScaleType = Enum.ScaleType.Fit
+    icon.Image = ""
+    icon.ZIndex = 1
+    icon.Parent = slot
+
+    -- Filtro arcoíris leve POR ENCIMA de la imagen (tomado del DVDR HUB V5)
+    local filter = Instance.new("Frame")
+    filter.Name = "RainbowFilter"
+    filter.Size = UDim2.new(1, 0, 1, 0)
+    filter.BackgroundColor3 = Color3.new(1, 1, 1)
+    filter.BackgroundTransparency = 0.93
+    filter.BorderSizePixel = 0
+    filter.ZIndex = 2
+    filter.Parent = slot
+    local fc = Instance.new("UICorner")
+    fc.CornerRadius = UDim.new(0, 6)
+    fc.Parent = filter
+    WeaponImageIcons[icon] = filter
+    return slot
+end
+
+local function GetWeaponImageTag(root)
+    local tag = root:FindFirstChild("TriYang_WeaponImg")
+    if tag then return tag end
+    tag = Instance.new("BillboardGui")
+    tag.Name = "TriYang_WeaponImg"
+    tag.Size = UDim2.fromOffset(WeaponImageSize * 2 + 8, WeaponImageSize * WEAPON_IMG_MAX) -- en píxeles (como DVDR): siempre grandes
+    tag.StudsOffset = Vector3.new(ImageColumnX(), IMAGE_COLUMN_Y, 0)
+    tag.AlwaysOnTop = true
+    tag.LightInfluence = 0
+    tag.Enabled = false
+    tag.Parent = root
+
+    local column = Instance.new("Frame")
+    column.Name = "Column"
+    column.Size = UDim2.new(0, WeaponImageSize, 1, 0)
+    column.BackgroundTransparency = 1
+    column.Parent = tag
+    return tag
+end
+
+local function ClearWeaponImages()
+    for _, player in ipairs(Players:GetPlayers()) do
+        local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+        local tag = root and root:FindFirstChild("TriYang_WeaponImg")
+        if tag then pcall(function() tag:Destroy() end) end
+    end
+end
+
+-- Todas las armas del jugador (en la mano + mochila), sin repetir imagen. El puño se agrega aparte, siempre primero.
+local function CollectWeaponImageIds(player, char)
+    local tools = {}
+    for _, v in ipairs(char:GetChildren()) do
+        if v:IsA("Tool") then tools[#tools + 1] = v end
+    end
+    local bp = player:FindFirstChild("Backpack")
+    if bp then
+        for _, v in ipairs(bp:GetChildren()) do
+            if v:IsA("Tool") then tools[#tools + 1] = v end
+        end
+    end
+    local ids, seen = {}, {}
+    for _, t in ipairs(tools) do
+        local id = WeaponImageIdFor(t)
+        if id and not seen[id] then
+            seen[id] = true
+            ids[#ids + 1] = id
+        end
+    end
+    return ids
+end
+
+local function UpdateWeaponImage(player)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (char and hum and root and hum.Health > 0) then
+        local old = root and root:FindFirstChild("TriYang_WeaponImg")
+        if old then old.Enabled = false end
+        WeaponImageLast[player] = nil
+        return
+    end
+
+    local ids = CollectWeaponImageIds(player, char)
+    if #ids > 0 then
+        WeaponImageLast[player] = {ids = ids, t = os.clock()}
+    else
+        local last = WeaponImageLast[player]
+        if last and (os.clock() - last.t) < 1.5 then
+            ids = last.ids -- el arma desapareció un instante (cambio/lag): mantiene las imágenes un momento
+        else
+            WeaponImageLast[player] = nil
+        end
+    end
+
+    local list = {WEAPON_FIST_ID} -- el puño siempre arriba
+    for _, id in ipairs(ids) do list[#list + 1] = id end
+
+    local tag = GetWeaponImageTag(root)
+    tag.StudsOffset = Vector3.new(ImageColumnX(), IMAGE_COLUMN_Y, 0) -- por si cambiaste de lado en el menú
+    local column = tag:FindFirstChild("Column")
+    if not column then return end
+    -- la columna se pega al lado elegido y crece hacia afuera (no se encima con el jugador)
+    if Settings.ImageSide == "Left" then
+        column.AnchorPoint = Vector2.new(1, 0)
+        column.Position = UDim2.new(0.5, -4, 0, 0)
+    else
+        column.AnchorPoint = Vector2.new(0, 0)
+        column.Position = UDim2.new(0.5, 4, 0, 0)
+    end
+
+    for i = 1, WEAPON_IMG_MAX do
+        local id = list[i]
+        local slot = column:FindFirstChild("Slot" .. i)
+        if id then
+            if not slot then slot = MakeWeaponImageSlot(column, i) end
+            local icon = slot:FindFirstChild("Icon")
+            local want = "rbxassetid://" .. id
+            if icon and icon.Image ~= want then icon.Image = want end
+            slot.Visible = true
+        elseif slot then
+            slot.Visible = false
+        end
+    end
+    tag.Enabled = true
+end
+
+-- Bucles de los dos ESP de armas
+local function StartWeaponESP()
+    task.spawn(function() pcall(BuildWeaponToolCache) end) -- catálogo de nombres listo desde el inicio
+
+    task.spawn(function() -- texto
+        local wasOn = false
+        while alive() do
+            if Settings.WeaponTextESP then
+                wasOn = true
+                local n = 0
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer then
+                        pcall(UpdateWeaponTag, player)
+                        n = n + 1
+                        if n % 6 == 0 then task.wait() end -- pocos jugadores por tanda: no se congela
+                    end
+                end
+            elseif wasOn then
+                ClearWeaponTags()
+                wasOn = false
+            end
+            task.wait(0.35)
+        end
+    end)
+
+    task.spawn(function() -- filtro arcoíris de las imágenes (cambia de color seguido)
+        while alive() do
+            if Settings.WeaponImageESP and next(WeaponImageIcons) ~= nil then
+                local col = Color3.fromHSV((os.clock() * 0.25) % 1, 0.9, 1)
+                local tint = Color3.new(1, 1, 1):Lerp(col, 0.15)
+                for icon, filter in pairs(WeaponImageIcons) do
+                    if icon.Parent and filter.Parent then
+                        icon.ImageColor3 = tint
+                        filter.BackgroundColor3 = col
+                    else
+                        WeaponImageIcons[icon] = nil
+                    end
+                end
+            end
+            task.wait(0.05)
+        end
+    end)
+
+    task.spawn(function() -- imágenes
+        local wasOn = false
+        while alive() do
+            if Settings.WeaponImageESP then
+                wasOn = true
+                local n = 0
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer then
+                        pcall(UpdateWeaponImage, player)
+                        n = n + 1
+                        if n % 3 == 0 then task.wait() end
+                    end
+                end
+            elseif wasOn then
+                ClearWeaponImages()
+                wasOn = false
+            end
+            task.wait(0.3)
+        end
+    end)
+end
+
+-- 7. MENÚ (diseño oscuro: cabecera con logo yin-yang, línea de brillo que pasa por arriba, pestañas a la izquierda
+-- y filas con interruptores). Se abre / cierra dándole clic al Target Tracker.
+local MenuGui = makeGui("TriYangWhitelistMenu")
+local Lighting = game:GetService("Lighting")
+local YINYANG_IMAGE = "rbxassetid://99901971338543"
+
+-- Colores
+local C_BG = Color3.fromRGB(9, 9, 11)
+local C_PANEL = Color3.fromRGB(11, 11, 13)
+local C_LINE = Color3.fromRGB(38, 38, 43)
+local C_ROW = Color3.fromRGB(17, 17, 20)
+local C_BOX = Color3.fromRGB(10, 10, 12)
+local C_TEXT = Color3.fromRGB(240, 240, 243)
+local C_MUTED = Color3.fromRGB(150, 150, 156)
+local C_SECTION = Color3.fromRGB(128, 128, 134)
+local C_SWITCH_ON = Color3.fromRGB(232, 232, 236)
+local C_SWITCH_OFF = Color3.fromRGB(44, 44, 50)
+local C_KNOB_ON = Color3.fromRGB(10, 10, 12)
+local C_KNOB_OFF = Color3.fromRGB(135, 135, 142)
+
+-- Tamaño: PC grande, pantalla chica más compacto, celular al 80%
+local IsTouchMenu = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local menuCam = workspace.CurrentCamera
+local menuVP = menuCam and menuCam.ViewportSize or Vector2.new(800, 600)
+local IsCompactMenu = IsTouchMenu or menuVP.X < 700
+local MENU_W = IsCompactMenu and math.max(300, math.min(600, math.floor(menuVP.X * 0.90))) or math.min(640, math.floor(menuVP.X * 0.90))
+local MENU_H = IsCompactMenu and math.max(300, math.min(420, math.floor(menuVP.Y * 0.72))) or math.min(450, math.floor(menuVP.Y * 0.90))
+local SIDE_W = IsCompactMenu and 84 or 140
+local MENU_SCALE = 1
+if IsTouchMenu then -- celular: menú dibujado al 80%
+    MENU_SCALE = 0.8
+    MENU_W = math.floor(math.clamp(menuVP.X * 0.58, 250, 420) / MENU_SCALE)
+    MENU_H = math.floor(math.clamp(menuVP.Y * 0.62, 210, 300) / MENU_SCALE)
+    SIDE_W = 82
+end
+local TOP_H = IsCompactMenu and 52 or 68   -- cabecera
+local PAD, GAP = 10, 8                      -- separación de los paneles
+local MIN_H = TOP_H + 6                     -- alto minimizado (solo la cabecera)
+local ROW_H = IsCompactMenu and 34 or 40    -- alto de las filas
+local TXT = IsCompactMenu and 11 or 13      -- letra de las filas
+local TAB_H = IsCompactMenu and 32 or 40    -- alto de las pestañas
+local SW_W = IsCompactMenu and 40 or 48     -- interruptor
+local SW_H = IsCompactMenu and 20 or 24
+
+local function addCorner(obj, r)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, r)
+    c.Parent = obj
+    return c
+end
+
+local function addStroke(obj, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = thickness
+    s.Transparency = transparency or 0
+    s.Parent = obj
+    return s
+end
+
+-- Letra del menú (Montserrat); si no se puede usar, queda una parecida
+local function setFont(obj, weight, fallback)
+    local ok = pcall(function()
+        obj.FontFace = Font.fromName("Montserrat", weight)
+    end)
+    if not ok then obj.Font = fallback end
+end
+
+-- Fondo borroso del juego mientras el menú está abierto
+local MenuBlur = Instance.new("BlurEffect")
+MenuBlur.Name = "TriYangMenuBlur"
+MenuBlur.Size = 0
+pcall(function() MenuBlur.Parent = Lighting end)
+table.insert(guis, MenuBlur)
+
+-- Ventana del menú
+local MenuFrame = Instance.new("Frame")
+MenuFrame.Name = "MenuFrame"
+MenuFrame.Size = UDim2.new(0, MENU_W, 0, MENU_H)
+MenuFrame.AnchorPoint = Vector2.new(0.5, 0.5) -- centrado: al abrir crece desde el centro
+MenuFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+MenuFrame.BackgroundColor3 = C_BG
+MenuFrame.BorderSizePixel = 0
+MenuFrame.ClipsDescendants = true
+MenuFrame.Visible = false -- empieza cerrado
+MenuFrame.Parent = MenuGui
+addCorner(MenuFrame, 18)
+addStroke(MenuFrame, C_LINE, 1.2, 0)
+if MENU_SCALE ~= 1 then
+    local menuUI = Instance.new("UIScale")
+    menuUI.Scale = MENU_SCALE
+    menuUI.Parent = MenuFrame
+end
+
+-- SONIDOS: cada acción suena distinto (son sonidos propios del cliente de Roblox, no hay que subir nada).
+-- Cada uno = {sonido, velocidad}. Cambia la velocidad para hacerlo más agudo (>1) o más grave (<1).
+local SoundFX = {
+    Enabled = true,
+    Volume = 0.5,
+    click  = {"rbxasset://sounds/button.wav", 1.3},               -- cambiar de pestaña / minimizar
+    on     = {"rbxasset://sounds/electronicpingshort.wav", 1.25}, -- activar una opción
+    off    = {"rbxasset://sounds/clickfast.wav", 0.7},            -- desactivar una opción
+    side   = {"rbxasset://sounds/switch.wav", 1.0},               -- cambiar el lado de las imágenes
+    soft   = {"rbxasset://sounds/switch.wav", 1.2},               -- elegir Disimulado
+    full   = {"rbxasset://sounds/snap.wav", 0.8},                 -- elegir Aimbot Full
+    add    = {"rbxasset://sounds/snap.wav", 1.15},                -- añadir a la whitelist
+    remove = {"rbxasset://sounds/impact.wav", 1.4},               -- quitar de la whitelist
+    open   = {"rbxasset://sounds/switch.wav", 1.5},               -- abrir el menú
+    close  = {"rbxasset://sounds/switch.wav", 0.65},              -- cerrar el menú
+}
+
+local function PlayFX(kind)
+    local fx = SoundFX[kind]
+    if not SoundFX.Enabled or type(fx) ~= "table" then return end
+    pcall(function()
+        local snd = Instance.new("Sound")
+        snd.SoundId = fx[1]
+        snd.PlaybackSpeed = fx[2] or 1
+        snd.Volume = SoundFX.Volume
+        snd.Parent = MenuGui
+        snd:Play()
+        game:GetService("Debris"):AddItem(snd, 5)
+    end)
+end
+
+-- Arrastrar el menú desde la cabecera
+local function MakeDraggable(frame, handle)
+    local dragging, dragStart, startPos = false, nil, nil
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+end
+
+-- CABECERA: logo circular (yin-yang), nombre, botón de minimizar y la línea de brillo que pasa por arriba
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, TOP_H)
+TopBar.BackgroundTransparency = 1
+TopBar.ClipsDescendants = true
+TopBar.Parent = MenuFrame
+
+local LOGO_SIZE = TOP_H - 22
+local LogoRing = Instance.new("Frame")
+LogoRing.Name = "LogoRing"
+LogoRing.AnchorPoint = Vector2.new(0, 0.5)
+LogoRing.Position = UDim2.new(0, 14, 0.5, 0)
+LogoRing.Size = UDim2.fromOffset(LOGO_SIZE, LOGO_SIZE)
+LogoRing.BackgroundColor3 = C_BG
+LogoRing.BorderSizePixel = 0
+LogoRing.Parent = TopBar
+addCorner(LogoRing, LOGO_SIZE)
+addStroke(LogoRing, Color3.fromRGB(235, 235, 240), 1.5, 0.15)
+
+local LogoImage = Instance.new("ImageLabel")
+LogoImage.Name = "Logo"
+LogoImage.Position = UDim2.new(0, 3, 0, 3)
+LogoImage.Size = UDim2.new(1, -6, 1, -6)
+LogoImage.BackgroundTransparency = 1
+LogoImage.Image = YINYANG_IMAGE
+LogoImage.ScaleType = Enum.ScaleType.Fit
+LogoImage.Parent = LogoRing
+addCorner(LogoImage, LOGO_SIZE)
+
+local MenuTitle = Instance.new("TextLabel")
+MenuTitle.Position = UDim2.new(0, 14 + LOGO_SIZE + 12, 0, 0)
+MenuTitle.Size = UDim2.new(1, -(14 + LOGO_SIZE + 12 + 60), 1, 0)
+MenuTitle.BackgroundTransparency = 1
+MenuTitle.Text = "TRI-YANG HUB"
+MenuTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+MenuTitle.TextSize = IsCompactMenu and 16 or 21
+MenuTitle.TextXAlignment = Enum.TextXAlignment.Left
+setFont(MenuTitle, Enum.FontWeight.Bold, Enum.Font.GothamBold)
+MenuTitle.Parent = TopBar
+
+-- Botón de Minimizar / Maximizar
+local MIN_BTN = IsCompactMenu and 28 or 34
+local MinimizeButton = Instance.new("TextButton")
+MinimizeButton.AnchorPoint = Vector2.new(1, 0.5)
+MinimizeButton.Position = UDim2.new(1, -14, 0.5, 0)
+MinimizeButton.Size = UDim2.fromOffset(MIN_BTN, MIN_BTN)
+MinimizeButton.BackgroundColor3 = Color3.fromRGB(16, 16, 19)
+MinimizeButton.AutoButtonColor = false
+MinimizeButton.TextColor3 = C_TEXT
+MinimizeButton.Text = "—"
+MinimizeButton.TextSize = IsCompactMenu and 14 or 17
+MinimizeButton.Font = Enum.Font.GothamBold
+MinimizeButton.Parent = TopBar
+addCorner(MinimizeButton, 8)
+addStroke(MinimizeButton, C_LINE, 1, 0.3)
+
+-- Línea de brillo: una franja inclinada y transparente que cruza la cabecera de izquierda a derecha, una y otra vez
+local Shine = Instance.new("Frame")
+Shine.Name = "Shine"
+Shine.Size = UDim2.new(1, 0, 1, 0)
+Shine.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+Shine.BorderSizePixel = 0
+Shine.ZIndex = 3
+Shine.Parent = TopBar
+
+local ShineGradient = Instance.new("UIGradient")
+ShineGradient.Rotation = 20 -- franja inclinada "/"
+ShineGradient.Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 1),
+    NumberSequenceKeypoint.new(0.42, 1),
+    NumberSequenceKeypoint.new(0.4201, 0.88),
+    NumberSequenceKeypoint.new(0.52, 0.88),
+    NumberSequenceKeypoint.new(0.5201, 1),
+    NumberSequenceKeypoint.new(1, 1),
+})
+ShineGradient.Offset = Vector2.new(-1, 0)
+ShineGradient.Parent = Shine
+
+-- Línea fina debajo de la cabecera
+local Divider = Instance.new("Frame")
+Divider.Name = "Divider"
+Divider.Position = UDim2.new(0, PAD, 0, TOP_H)
+Divider.Size = UDim2.new(1, -PAD * 2, 0, 1)
+Divider.BackgroundColor3 = C_LINE
+Divider.BorderSizePixel = 0
+Divider.Parent = MenuFrame
+
+MakeDraggable(MenuFrame, TopBar)
+
+-- PANEL IZQUIERDO (pestañas) y PANEL DERECHO (contenido)
+local PANEL_TOP = TOP_H + PAD
+
+local LeftPanel = Instance.new("Frame")
+LeftPanel.Name = "LeftPanel"
+LeftPanel.Position = UDim2.new(0, PAD, 0, PANEL_TOP)
+LeftPanel.Size = UDim2.new(0, SIDE_W, 1, -(PANEL_TOP + PAD))
+LeftPanel.BackgroundColor3 = C_PANEL
+LeftPanel.BorderSizePixel = 0
+LeftPanel.Parent = MenuFrame
+addCorner(LeftPanel, 12)
+addStroke(LeftPanel, C_LINE, 1, 0.35)
+
+local TabList = Instance.new("UIListLayout")
+TabList.SortOrder = Enum.SortOrder.LayoutOrder
+TabList.Padding = UDim.new(0, 4)
+TabList.Parent = LeftPanel
+local TabPad = Instance.new("UIPadding")
+TabPad.PaddingTop = UDim.new(0, 10)
+TabPad.PaddingLeft = UDim.new(0, 6)
+TabPad.PaddingRight = UDim.new(0, 6)
+TabPad.Parent = LeftPanel
+
+local RightPanel = Instance.new("Frame")
+RightPanel.Name = "RightPanel"
+RightPanel.Position = UDim2.new(0, PAD + SIDE_W + GAP, 0, PANEL_TOP)
+RightPanel.Size = UDim2.new(1, -(PAD * 2 + SIDE_W + GAP), 1, -(PANEL_TOP + PAD))
+RightPanel.BackgroundColor3 = C_PANEL
+RightPanel.BorderSizePixel = 0
+RightPanel.ClipsDescendants = true
+RightPanel.Parent = MenuFrame
+addCorner(RightPanel, 12)
+addStroke(RightPanel, C_LINE, 1, 0.35)
+
+-- Páginas (una por pestaña, con scroll)
+local function makePage()
+    local page = Instance.new("ScrollingFrame")
+    page.Size = UDim2.new(1, 0, 1, 0)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 3
+    page.ScrollBarImageColor3 = Color3.fromRGB(95, 95, 102)
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    page.Visible = false
+    page.Parent = RightPanel
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 10)
+    pad.PaddingBottom = UDim.new(0, 12)
+    pad.PaddingLeft = UDim.new(0, 12)
+    pad.PaddingRight = UDim.new(0, 14)
+    pad.Parent = page
+
+    local list = Instance.new("UIListLayout")
+    list.SortOrder = Enum.SortOrder.LayoutOrder
+    list.Padding = UDim.new(0, 8)
+    list.Parent = page
+    return page
+end
+
+local Pages = {}
+local TabEntries = {}
+
+local function paintTab(entry, active)
+    entry.btn.BackgroundTransparency = active and 0 or 1
+    entry.btn.TextColor3 = active and C_TEXT or C_MUTED
+    entry.bar.Visible = active
+end
+
+local function SelectTab(name)
+    for n, page in pairs(Pages) do page.Visible = (n == name) end
+    for n, entry in pairs(TabEntries) do paintTab(entry, n == name) end
+end
+
+local function makeTab(name, order)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 0, TAB_H)
+    btn.LayoutOrder = order
+    btn.AutoButtonColor = false
+    btn.BackgroundColor3 = Color3.fromRGB(21, 21, 24)
+    btn.BackgroundTransparency = 1
+    btn.Text = name
+    btn.TextSize = IsCompactMenu and 11 or 13
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    setFont(btn, Enum.FontWeight.SemiBold, Enum.Font.GothamBold)
+    btn.Parent = LeftPanel
+    addCorner(btn, 8)
+
+    local tabPad = Instance.new("UIPadding")
+    tabPad.PaddingLeft = UDim.new(0, IsCompactMenu and 12 or 16)
+    tabPad.Parent = btn
+
+    local bar = Instance.new("Frame") -- barrita blanca de la pestaña activa
+    bar.AnchorPoint = Vector2.new(0, 0.5)
+    bar.Position = UDim2.new(0, 4, 0.5, 0)
+    bar.Size = UDim2.fromOffset(2, IsCompactMenu and 14 or 18)
+    bar.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+    bar.BorderSizePixel = 0
+    bar.Visible = false
+    bar.Parent = btn
+    addCorner(bar, 2)
+
+    TabEntries[name] = {btn = btn, bar = bar}
+    paintTab(TabEntries[name], false)
+
+    local page = makePage()
+    Pages[name] = page
+
+    btn.MouseButton1Click:Connect(function()
+        PlayFX("click")
+        SelectTab(name)
+    end)
+    return page
+end
+
+local PageAim = makeTab("AIM", 1)
+local PageESP = makeTab("ESP", 2)
+local PageWL = makeTab("WHITELIST", 3)
+local PageCover = makeTab("COVER", 4)
+
+-- Piezas para armar las filas del menú
+local pageOrder = {}
+local function nextOrder(page)
+    pageOrder[page] = (pageOrder[page] or 0) + 1
+    return pageOrder[page]
+end
+
+local function setSection(label, text)
+    label.Text = "—  " .. text .. "  —"
+end
+
+local function addSection(page, text)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, 0, 0, 20)
+    l.LayoutOrder = nextOrder(page)
+    l.BackgroundTransparency = 1
+    l.TextColor3 = C_SECTION
+    l.TextSize = IsCompactMenu and 10 or 11
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    setFont(l, Enum.FontWeight.Bold, Enum.Font.GothamBold)
+    setSection(l, text)
+    l.Parent = page
+    return l
+end
+
+local function addNote(page, text)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, 0, 0, IsCompactMenu and 30 or 20)
+    l.LayoutOrder = nextOrder(page)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = C_MUTED
+    l.TextSize = IsCompactMenu and 10 or 11
+    l.TextWrapped = true
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    setFont(l, Enum.FontWeight.Medium, Enum.Font.Gotham)
+    l.Parent = page
+    return l
+end
+
+local function makeRow(page, height)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, 0, 0, height)
+    row.LayoutOrder = nextOrder(page)
+    row.BackgroundColor3 = C_ROW
+    row.BorderSizePixel = 0
+    row.Parent = page
+    addCorner(row, 8)
+    return row
+end
+
+local function rowLabel(row, text, muted)
+    local l = Instance.new("TextLabel")
+    l.Position = UDim2.new(0, 12, 0, 0)
+    l.Size = UDim2.new(1, -110, 1, 0)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = muted and C_MUTED or C_TEXT
+    l.TextSize = muted and (TXT - 1) or TXT
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    setFont(l, muted and Enum.FontWeight.Medium or Enum.FontWeight.Bold, muted and Enum.Font.Gotham or Enum.Font.GothamBold)
+    l.Parent = row
+    return l
+end
+
+-- Fila con interruptor (se puede tocar en cualquier parte de la fila). Devuelve la función que repinta el interruptor.
+local function addToggle(page, text, getter, onClick)
+    local row = makeRow(page, ROW_H + 4)
+    rowLabel(row, text, false)
+
+    local pill = Instance.new("Frame")
+    pill.AnchorPoint = Vector2.new(1, 0.5)
+    pill.Position = UDim2.new(1, -12, 0.5, 0)
+    pill.Size = UDim2.fromOffset(SW_W, SW_H)
+    pill.BorderSizePixel = 0
+    pill.ZIndex = 2
+    pill.Parent = row
+    addCorner(pill, SW_H)
+
+    local KNOB = SW_H - 6
+    local knob = Instance.new("Frame")
+    knob.AnchorPoint = Vector2.new(0, 0.5)
+    knob.Size = UDim2.fromOffset(KNOB, KNOB)
+    knob.BorderSizePixel = 0
+    knob.ZIndex = 3
+    knob.Parent = pill
+    addCorner(knob, KNOB)
+
+    local function refresh()
+        local on = getter() and true or false
+        pill.BackgroundColor3 = on and C_SWITCH_ON or C_SWITCH_OFF
+        knob.BackgroundColor3 = on and C_KNOB_ON or C_KNOB_OFF
+        TweenService:Create(knob, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Position = on and UDim2.new(1, -(KNOB + 3), 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+        }):Play()
+    end
+    refresh()
+
+    local hit = Instance.new("TextButton")
+    hit.Size = UDim2.new(1, 0, 1, 0)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.ZIndex = 4
+    hit.Parent = row
+    hit.MouseButton1Click:Connect(function()
+        onClick()
+        refresh()
+    end)
+    return refresh
+end
+
+-- Fila con un cuadrito a la derecha que se toca para cambiar el valor. Devuelve la función que cambia el texto del cuadrito.
+local function addValueRow(page, text, onClick)
+    local row = makeRow(page, ROW_H)
+    rowLabel(row, text, true)
+    local box = Instance.new("TextButton")
+    box.AnchorPoint = Vector2.new(1, 0.5)
+    box.Position = UDim2.new(1, -10, 0.5, 0)
+    box.Size = UDim2.fromOffset(IsCompactMenu and 84 or 100, ROW_H - 12)
+    box.AutoButtonColor = false
+    box.BackgroundColor3 = C_BOX
+    box.TextColor3 = C_TEXT
+    box.TextSize = TXT - 1
+    setFont(box, Enum.FontWeight.Bold, Enum.Font.GothamBold)
+    box.Parent = row
+    addCorner(box, 7)
+    box.MouseButton1Click:Connect(onClick)
+    return function(t) box.Text = t end
+end
+
+-- Fila con valor y botones - / +. Devuelve la función que repinta el texto.
+local function addStepper(page, labelText, getter, minV, maxV, step, onChange)
+    local row = makeRow(page, ROW_H)
+    local label = rowLabel(row, "", true)
+    label.Size = UDim2.new(1, -120, 1, 0)
+
+    local function refresh()
+        label.Text = labelText .. ": " .. tostring(math.floor((tonumber(getter()) or 0) + 0.5))
+    end
+
+    local BTN = ROW_H - 10
+    local function makeStepBtn(symbol, xOffset, delta)
+        local b = Instance.new("TextButton")
+        b.AnchorPoint = Vector2.new(1, 0.5)
+        b.Position = UDim2.new(1, xOffset, 0.5, 0)
+        b.Size = UDim2.fromOffset(BTN + 6, BTN)
+        b.AutoButtonColor = false
+        b.BackgroundColor3 = C_BOX
+        b.TextColor3 = C_TEXT
+        b.Text = symbol
+        b.TextSize = TXT + 2
+        setFont(b, Enum.FontWeight.Bold, Enum.Font.GothamBold)
+        b.Parent = row
+        addCorner(b, 7)
+        b.MouseButton1Click:Connect(function()
+            PlayFX("click")
+            local v = math.clamp((tonumber(getter()) or minV) + delta, minV, maxV)
+            onChange(v)
+            refresh()
+        end)
+    end
+    makeStepBtn("-", -(10 + BTN + 6 + 6), -step)
+    makeStepBtn("+", -10, step)
+
+    refresh()
+    return refresh
+end
+
+-- Fila-botón (texto centrado en negritas)
+local function addButtonRow(page, text)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, ROW_H)
+    b.LayoutOrder = nextOrder(page)
+    b.AutoButtonColor = false
+    b.BackgroundColor3 = C_BOX
+    b.TextColor3 = C_TEXT
+    b.Text = text
+    b.TextSize = TXT
+    setFont(b, Enum.FontWeight.Bold, Enum.Font.GothamBold)
+    b.Parent = page
+    addCorner(b, 8)
+    return b
+end
+
+-- ===== Página AIM: Disimulado (el soft aim de Tri-Yang) o Aimbot Full. Siempre hay uno activo =====
+addSection(PageAim, "AIM (CLICK DERECHO)")
+local refreshSoft, refreshFull
+local function RefreshAimButtons()
+    refreshSoft()
+    refreshFull()
+end
+refreshSoft = addToggle(PageAim, "DISIMULADO", function() return Settings.AimMode ~= "Full" end, function()
+    Settings.AimMode = "Disimulado"
+    PlayFX("soft")
+    RefreshAimButtons()
+end)
+refreshFull = addToggle(PageAim, "AIMBOT FULL", function() return Settings.AimMode == "Full" end, function()
+    Settings.AimMode = "Full"
+    PlayFX("full")
+    RefreshAimButtons()
+end)
+addNote(PageAim, "Mantén el click derecho para apuntar.")
+
+-- ===== Página ESP =====
+addSection(PageESP, "ESP DE ARMAS")
+addToggle(PageESP, "ESP DE IMÁGENES", function() return Settings.WeaponImageESP end, function()
+    Settings.WeaponImageESP = not Settings.WeaponImageESP
+    PlayFX(Settings.WeaponImageESP and "on" or "off")
+end)
+addToggle(PageESP, "ESP DE TEXTO", function() return Settings.WeaponTextESP end, function()
+    Settings.WeaponTextESP = not Settings.WeaponTextESP
+    PlayFX(Settings.WeaponTextESP and "on" or "off")
+end)
+local setSideText
+setSideText = addValueRow(PageESP, "LADO DE LAS IMÁGENES", function()
+    Settings.ImageSide = Settings.ImageSide == "Left" and "Right" or "Left"
+    PlayFX("side")
+    setSideText(Settings.ImageSide == "Left" and "◀ IZQUIERDA" or "DERECHA ▶")
+end)
+setSideText(Settings.ImageSide == "Left" and "◀ IZQUIERDA" or "DERECHA ▶")
+
+addSection(PageESP, "BARRA DE VIDA")
+addToggle(PageESP, "BARRA DE VIDA", function() return Settings.HealthBar end, function()
+    Settings.HealthBar = not Settings.HealthBar
+    PlayFX(Settings.HealthBar and "on" or "off")
+end)
+
+-- ===== Página COVER: Name Cover = cuadro de color que tapa tu nombre (SOLO TÚ lo ves) =====
+addSection(PageCover, "NAME COVER")
+addToggle(PageCover, "NAME COVER", function() return Settings.NameCover_Enabled end, function()
+    Settings.NameCover_Enabled = not Settings.NameCover_Enabled
+    PlayFX(Settings.NameCover_Enabled and "on" or "off")
+end)
+addNote(PageCover, "Cuadro que cambia de color sobre tu nombre. Solo TÚ lo ves.")
+
+local coverRefreshers = {}
+local function addCoverProfile(sectionTitle, sizeKey, heightKey, defSize, defHeight)
+    local sectionLabel = addSection(PageCover, sectionTitle)
+    local r1 = addStepper(PageCover, "TAMAÑO (%)", function() return Settings[sizeKey] end, 40, 250, 5, function(v)
+        Settings[sizeKey] = v
+    end)
+    local r2 = addStepper(PageCover, "ALTURA", function() return Settings[heightKey] end, 0, 100, 1, function(v)
+        Settings[heightKey] = v
+    end)
+    local resetBtn = addButtonRow(PageCover, "RESTABLECER")
+    resetBtn.MouseButton1Click:Connect(function()
+        PlayFX("click")
+        Settings[sizeKey] = defSize
+        Settings[heightKey] = defHeight
+        r1()
+        r2()
+    end)
+    return sectionLabel
+end
+
+local coverAimSection = addCoverProfile("CUANDO APUNTAS", "NameCover_AimSize", "NameCover_AimHeight", 130, 19)
+local coverIdleSection = addCoverProfile("SIN APUNTAR", "NameCover_IdleSize", "NameCover_IdleHeight", 102, 21)
+
+-- Marca "EN USO" en el perfil que se está usando ahora mismo
+task.spawn(function()
+    local lastAim, lastIdle = nil, nil
+    while alive() do
+        local enabled = Settings.NameCover_Enabled and true or false
+        local aimText = "CUANDO APUNTAS" .. ((enabled and IsAimingActive) and "  ● EN USO" or "")
+        local idleText = "SIN APUNTAR" .. ((enabled and not IsAimingActive) and "  ● EN USO" or "")
+        if aimText ~= lastAim then
+            lastAim = aimText
+            setSection(coverAimSection, aimText)
+        end
+        if idleText ~= lastIdle then
+            lastIdle = idleText
+            setSection(coverIdleSection, idleText)
+        end
+        task.wait(0.1)
+    end
+end)
+
+-- ===== Página WHITELIST =====
+addSection(PageWL, "WHITELIST (AMIGOS)")
+
+local InputRow = makeRow(PageWL, ROW_H)
+local TextBox = Instance.new("TextBox")
+TextBox.Position = UDim2.new(0, 8, 0, 6)
+TextBox.Size = UDim2.new(1, -16, 1, -12)
+TextBox.BackgroundColor3 = C_BOX
+TextBox.TextColor3 = C_TEXT
+TextBox.PlaceholderText = "Escribe nombre o usuario..."
+TextBox.PlaceholderColor3 = Color3.fromRGB(120, 120, 126)
+TextBox.Text = ""
+TextBox.TextSize = TXT
+TextBox.ClearTextOnFocus = false
+setFont(TextBox, Enum.FontWeight.Medium, Enum.Font.Gotham)
+TextBox.Parent = InputRow
+addCorner(TextBox, 7)
+
+local AddButton = addButtonRow(PageWL, "AÑADIR A WHITELIST")
+
+local ListHolder = Instance.new("Frame")
+ListHolder.Size = UDim2.new(1, 0, 0, 0)
+ListHolder.AutomaticSize = Enum.AutomaticSize.Y
+ListHolder.LayoutOrder = nextOrder(PageWL)
+ListHolder.BackgroundTransparency = 1
+ListHolder.Parent = PageWL
+local ListHolderLayout = Instance.new("UIListLayout")
+ListHolderLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ListHolderLayout.Padding = UDim.new(0, 6)
+ListHolderLayout.Parent = ListHolder
+
+local function UpdateWhitelistUI()
+    for _, child in ipairs(ListHolder:GetChildren()) do
+        if child:IsA("Frame") then
+            child:Destroy()
+        end
+    end
+
+    -- Orden alfabético para que la lista no cambie de lugar cada vez
+    local keys = {}
+    for key in pairs(Whitelist) do
+        table.insert(keys, key)
+    end
+    table.sort(keys)
+
+    for i, key in ipairs(keys) do
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, ROW_H)
+        row.LayoutOrder = i
+        row.BackgroundColor3 = C_ROW
+        row.BorderSizePixel = 0
+        row.Parent = ListHolder
+        addCorner(row, 8)
+        rowLabel(row, Whitelist[key], false)
+
+        local removeBtn = Instance.new("TextButton")
+        removeBtn.AnchorPoint = Vector2.new(1, 0.5)
+        removeBtn.Position = UDim2.new(1, -10, 0.5, 0)
+        removeBtn.Size = UDim2.fromOffset(ROW_H - 8, ROW_H - 12)
+        removeBtn.AutoButtonColor = false
+        removeBtn.BackgroundColor3 = C_BOX
+        removeBtn.TextColor3 = Color3.fromRGB(255, 110, 110)
+        removeBtn.Text = "✕"
+        removeBtn.TextSize = TXT
+        removeBtn.Font = Enum.Font.GothamBold
+        removeBtn.Parent = row
+        addCorner(removeBtn, 7)
+
+        removeBtn.MouseButton1Click:Connect(function()
+            PlayFX("remove")
+            Whitelist[key] = nil
+            UpdateWhitelistUI()
+        end)
+    end
+
+    RefreshAllESP() -- los amigos se pintan verdes, los demás rojos
+end
+
+local function AddToWhitelist()
+    local nameText = TextBox.Text:match("^%s*(.-)%s*$") -- quita espacios al inicio y al final
+    if nameText ~= "" then
+        PlayFX("add")
+        Whitelist[nameText:lower()] = nameText
+        TextBox.Text = ""
+        UpdateWhitelistUI()
+    end
+end
+
+AddButton.MouseButton1Click:Connect(AddToWhitelist)
+TextBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        AddToWhitelist()
+    end
+end)
+
+-- Minimizar / maximizar (solo queda la cabecera)
+local isMinimized = false
+MinimizeButton.MouseButton1Click:Connect(function()
+    PlayFX("click")
+    isMinimized = not isMinimized
+    LeftPanel.Visible = not isMinimized
+    RightPanel.Visible = not isMinimized
+    Divider.Visible = not isMinimized
+    TweenService:Create(MenuFrame, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+        {Size = UDim2.new(0, MENU_W, 0, isMinimized and MIN_H or MENU_H)}):Play()
+end)
+
+-- Abrir / cerrar el menú con un clic en el Target Tracker (con animación y fondo borroso)
+local menuOpen = false
+local function ToggleMenu()
+    menuOpen = not menuOpen
+    if menuOpen then
+        PlayFX("open")
+        MenuFrame.Visible = true
+        MenuFrame.Size = UDim2.new(0, 0, 0, 0)
+        TweenService:Create(MenuFrame, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+            {Size = UDim2.new(0, MENU_W, 0, isMinimized and MIN_H or MENU_H)}):Play()
+        TweenService:Create(MenuBlur, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = 14}):Play()
+    else
+        PlayFX("close")
+        local tw = TweenService:Create(MenuFrame, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.In),
+            {Size = UDim2.new(0, 0, 0, 0)})
+        tw:Play()
+        tw.Completed:Connect(function()
+            if not menuOpen then MenuFrame.Visible = false end
+        end)
+        TweenService:Create(MenuBlur, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Size = 0}):Play()
+    end
+end
+TargetButton.MouseButton1Click:Connect(ToggleMenu)
+
+-- Línea de brillo que pasa por la cabecera, una y otra vez
+task.spawn(function()
+    while alive() do
+        if MenuFrame.Visible and not isMinimized then
+            ShineGradient.Offset = Vector2.new(-1, 0)
+            TweenService:Create(ShineGradient, TweenInfo.new(1.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                {Offset = Vector2.new(1, 0)}):Play()
+            task.wait(1.1)
+            task.wait(2.2) -- pausa entre pasada y pasada
+        else
+            task.wait(0.3)
+        end
+    end
+end)
+
+SelectTab("AIM")
+
+-- Animación de bienvenida
+task.spawn(function()
+    task.wait(3.5)
+    if not alive() then return end
+    local twInfoOut = TweenInfo.new(0.8, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+    local slideOutWelcome = TweenService:Create(WelcomeFrame, twInfoOut, {Position = UDim2.new(0.5, -250, 0, -300)})
+    slideOutWelcome:Play()
+    slideOutWelcome.Completed:Wait()
+    WelcomeGui:Destroy()
+
+    if not alive() then return end
+    local twInfoIn = TweenInfo.new(0.8, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    local slideInTarget = TweenService:Create(TargetFrame, twInfoIn, {Position = UDim2.new(0.5, -140, 0, 25)})
+    slideInTarget:Play()
+end)
+
+-- Activar ESP y armas en todos los jugadores
+for _, p in ipairs(Players:GetPlayers()) do
+    ApplyESP(p)
+end
+track(Players.PlayerAdded:Connect(ApplyESP))
+StartWeaponESP()
+
+-- ============================================================
+-- NAME COVER (ocultador de nombre) de Tri-Yang: un cuadro grande que cambia de color (rosa, rojo y naranja) y tapa el nombre que el juego
+-- pone arriba de tu personaje. SOLO LO VES TÚ (es una interfaz local): los demás jugadores siguen viendo tu
+-- nombre normal. Se prende en la pestaña "Cover" del menú, con tamaño y altura distintos al apuntar y sin apuntar.
+-- ============================================================
+do
+    local ncGui = Instance.new("BillboardGui")
+    ncGui.Name = "TriYangNameCoverGUI"
+    ncGui.Size = UDim2.fromOffset(230, 120)
+    ncGui.AlwaysOnTop = true
+    ncGui.LightInfluence = 0
+    ncGui.ResetOnSpawn = false
+    ncGui.Enabled = false
+    ncGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    table.insert(guis, ncGui) -- se borra solo al volver a ejecutar el script
+
+    local box = Instance.new("Frame")
+    box.AnchorPoint = Vector2.new(0.5, 0.5)
+    box.Position = UDim2.new(0.5, 0, 0.5, 0)
+    box.Size = UDim2.new(1, 0, 1, 0)
+    box.BackgroundColor3 = Color3.new(1, 1, 1)
+    box.BorderSizePixel = 0
+    box.Parent = ncGui
+    addCorner(box, 10)
+    addStroke(box, Color3.fromRGB(255, 255, 255), 2, 0)
+
+    -- Color del cuadro entero (no es degradado): va y viene entre rosa, rojo y naranja
+    local function NameCoverColor()
+        local s = math.sin(os.clock() * NAME_COVER_SPEED) -- -1 a 1
+        local hue = (0.01 + 0.08 * s) % 1                 -- de rosa, pasando por rojo, hasta naranja
+        return Color3.fromHSV(hue, 0.85, 1)
+    end
+    box.BackgroundColor3 = NameCoverColor()
+
+    local curSize, curHeight = nil, nil
+    track(RunService.RenderStepped:Connect(function(dt)
+        if not alive() then return end
+        local char = LocalPlayer.Character
+        local head = char and char:FindFirstChild("Head")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not (Settings.NameCover_Enabled and head and hum and hum.Health > 0) then
+            ncGui.Enabled = false
+            return
+        end
+
+        -- dos perfiles: apuntando y en reposo; el cambio entre ambos es suave
+        local tSize, tHeight
+        if IsAimingActive then
+            tSize = tonumber(Settings.NameCover_AimSize) or 130
+            tHeight = tonumber(Settings.NameCover_AimHeight) or 19
+        else
+            tSize = tonumber(Settings.NameCover_IdleSize) or 102
+            tHeight = tonumber(Settings.NameCover_IdleHeight) or 21
+        end
+        tSize = math.clamp(tSize, 40, 250)
+
+        if not curSize then
+            curSize, curHeight = tSize, tHeight
+        else
+            local a = 1 - math.exp(-math.clamp(dt or 0.016, 0, 0.1) * 22)
+            curSize = curSize + (tSize - curSize) * a
+            curHeight = curHeight + (tHeight - curHeight) * a
+        end
+
+        local k = curSize / 100
+        ncGui.Adornee = head
+        ncGui.Size = UDim2.fromOffset(230 * k, 120 * k)
+        ncGui.StudsOffset = Vector3.new(0, curHeight / 10, 0)
+        box.BackgroundColor3 = NameCoverColor() -- todo el cuadro cambia de color a la vez
+        ncGui.Enabled = true
+    end))
+end
+
+-- 8. Sistema de Detección de Objetivos con Whitelist
+local function GetClosestFrontTarget()
+    local target = nil
+    local shortestDist = FOVRadius
+    local camPos = Camera.CFrame.Position
+    local cameraLook = Camera.CFrame.LookVector
+
+    local myChar = LocalPlayer.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then return nil end
+
+    local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= LocalPlayer and not IsWhitelisted(v) and v.Character then
+            local humanoid = v.Character:FindFirstChildOfClass("Humanoid")
+            local rootPart = v.Character:FindFirstChild("HumanoidRootPart") or v.Character:FindFirstChild("UpperTorso") or v.Character:FindFirstChild("Torso")
+
+            if humanoid and humanoid.Health > 0 and rootPart then
+                local distanceToPlayer = (rootPart.Position - myRoot.Position).Magnitude
+
+                if distanceToPlayer <= MaxDistance then
+                    local vector, onScreen = Camera:WorldToViewportPoint(rootPart.Position)
+
+                    if onScreen then
+                        local directionToTarget = (rootPart.Position - camPos).Unit
+                        local dotProduct = cameraLook:Dot(directionToTarget)
+
+                        if dotProduct > MaxFrontAngle then
+                            local dist = (Vector2.new(vector.X, vector.Y) - screenCenter).Magnitude
+
+                            if dist < shortestDist then
+                                shortestDist = dist
+                                target = rootPart
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return target
+end
+
+-- 9. Bucle principal (se ejecuta DESPUÉS de que la cámara de Roblox se mueve, así el aim no se pelea con el mouse)
+local fovModified = false
+
+local function AimStep(dt)
+    Camera = workspace.CurrentCamera
+    if not Camera then return end
+
+    IsAimingActive = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) -- lo lee el Name Cover
+
+    local isActivelyAimingAtTarget = false
+
+    if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton2) then
+        local target = GetClosestFrontTarget()
+        if target then
+            isActivelyAimingAtTarget = true
+            local char = LocalPlayer.Character
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+            local isDriving = humanoid and humanoid.Sit
+
+            local camPos = Camera.CFrame.Position
+
+            if isDriving then
+                -- igual que el Aimbot de vehículo del DVDR: apunta a la cabeza y compensa la cámara del carro
+                local head = target.Parent and target.Parent:FindFirstChild("Head") or target
+                local camCF = Camera.CFrame
+                local offsetPosition = head.Position
+                    - camCF.RightVector * VehicleAim_OffsetRight
+                    - camCF.UpVector * VehicleAim_OffsetUp
+                Camera.CFrame = CFrame.new(camPos, offsetPosition)
+                TargetStatusLabel.Text = "🚗 [AIMBOT VEHÍCULO CENTRADO]"
+            else
+                if Settings.AimMode == "Full" then
+                    -- AIMBOT FULL (Aimbot 100% del DVDR HUB): se clava en la cabeza al instante, sin suavizado
+                    local head = target.Parent and target.Parent:FindFirstChild("Head") or target
+                    Camera.CFrame = CFrame.new(camPos, head.Position)
+                    TargetStatusLabel.Text = "Objetivo: " .. target.Parent.Name .. " [FULL]"
+                else
+                    -- DISIMULADO (el soft aim de Tri-Yang): jala suave al pecho
+                    local alpha = 1 - (0.65 ^ (dt * 60)) -- suavizado igual a 60 FPS o a 144 FPS
+                    Camera.CFrame = Camera.CFrame:Lerp(CFrame.new(camPos, target.Position), alpha)
+                    TargetStatusLabel.Text = "Objetivo: " .. target.Parent.Name
+                end
+            end
+        else
+            TargetStatusLabel.Text = "Buscando objetivo (o en Whitelist)..."
+        end
+    else
+        TargetStatusLabel.Text = IDLE_TEXT
+    end
+
+    -- FOV: solo se toca mientras apuntas y al regresar a la normalidad (no pelea con el FOV del juego el resto del tiempo)
+    local fovAlpha = 1 - (0.75 ^ (dt * 60))
+    if isActivelyAimingAtTarget then
+        fovModified = true
+        Camera.FieldOfView = Camera.FieldOfView + (AimFOV - Camera.FieldOfView) * fovAlpha
+    elseif fovModified then
+        Camera.FieldOfView = Camera.FieldOfView + (NormalFOV - Camera.FieldOfView) * fovAlpha
+        if math.abs(Camera.FieldOfView - NormalFOV) < 0.5 then
+            Camera.FieldOfView = NormalFOV
+            fovModified = false
+        end
+    end
+end
+
+pcall(function() RunService:UnbindFromRenderStep("TriYangAim") end)
+RunService:BindToRenderStep("TriYangAim", Enum.RenderPriority.Camera.Value + 1, AimStep)
